@@ -1,0 +1,489 @@
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>BLOCKWORLD</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;overflow:hidden;background:#87bde8;font-family:Arial,sans-serif}
+canvas{display:block}
+#menu{position:fixed;inset:0;background:#000a;display:flex;align-items:center;justify-content:center;z-index:10;color:white}
+.panel{background:#242424;padding:32px;border-radius:12px;text-align:center;width:420px;max-width:92%}
+button{background:#64a94c;color:white;border:0;padding:12px 25px;border-radius:6px;cursor:pointer;font-size:16px;margin:6px}
+#hud{position:fixed;inset:0;pointer-events:none;color:white;text-shadow:1px 2px 3px #222}
+#crosshair{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:24px}
+#health{position:absolute;bottom:85px;left:50%;transform:translateX(-50%);font-size:23px}
+#hotbar{position:absolute;bottom:15px;left:50%;transform:translateX(-50%);display:flex;gap:4px}
+.slot{width:48px;height:48px;background:#333c;border:3px solid #999;display:flex;align-items:center;justify-content:center;font-size:25px}
+.slot.active{border-color:white;background:#777c}
+#hand{position:absolute;right:7%;bottom:-35px;width:70px;height:155px;background:linear-gradient(90deg,#9b6545,#d29a70,#9b6545);border:3px solid #70472f;border-radius:12px 12px 0 0;transform:rotate(-17deg)}
+#held{position:absolute;right:12%;bottom:88px;font-size:42px}
+#hint{position:absolute;top:15px;left:15px;font-size:13px}
+#inventory{display:none;position:fixed;z-index:8;left:50%;top:50%;transform:translate(-50%,-50%);background:#292929;padding:20px;border:3px solid #999;border-radius:8px;color:white;width:min(540px,95vw);pointer-events:auto}
+#grid{display:grid;grid-template-columns:repeat(9,1fr);gap:5px}
+.invslot{aspect-ratio:1;background:#555;border:2px solid #999;display:flex;align-items:center;justify-content:center;font-size:24px;cursor:pointer}
+.invslot small{position:absolute;margin:27px 0 0 25px;font-size:10px}
+#toast{position:fixed;top:15%;left:50%;transform:translateX(-50%);background:#222d;color:white;padding:10px 15px;border-radius:6px;opacity:0}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"}}
+</script>
+</head>
+<body>
+
+<div id="menu">
+ <div class="panel">
+  <h1>BLOCKWORLD</h1>
+  <p>Твоя собственная блочная песочница</p>
+  <button id="play">Играть</button>
+  <button id="newworld">Новый мир</button>
+  <p>WASD — движение<br>Мышь — обзор<br>Space — прыжок<br>ЛКМ — ломать<br>ПКМ — ставить<br>E — инвентарь<br>Shift — бег</p>
+ </div>
+</div>
+
+<div id="hud">
+ <div id="hint">BLOCKWORLD · 0.2</div>
+ <div id="crosshair">+</div>
+ <div id="health">♥ ♥ ♥ ♥ ♥ ♥ ♥ ♥ ♥ ♥</div>
+ <div id="hotbar"></div>
+ <div id="hand"></div>
+ <div id="held">🟩</div>
+</div>
+
+<div id="inventory">
+ <h2>Инвентарь</h2>
+ <div id="grid"></div>
+ <p>Нажми на один слот, затем на другой, чтобы поменять предметы. E — закрыть.</p>
+</div>
+<div id="toast"></div>
+
+<script type="module">
+import * as THREE from 'three';
+
+// СЦЕНА
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x87bde8);
+scene.fog=new THREE.Fog(0x87bde8,25,85);
+
+const camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,.1,120);
+
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio,1.7));
+renderer.shadowMap.enabled=true;
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight(0xddeeff,0x665544,1.5));
+
+const sun=new THREE.DirectionalLight(0xffedcf,1.4);
+sun.position.set(-25,40,20);
+sun.castShadow=true;
+scene.add(sun);
+
+// МАТЕРИАЛЫ
+const colors={
+ grass:0x65a843,dirt:0x80502e,stone:0x858585,
+ wood:0x93602f,leaves:0x3e853b,sand:0xd9c27c,
+ coal:0x333333,iron:0xb8a99a,gold:0xe6bf3d,
+ diamond:0x54d8cb,planks:0xb8874b,bedrock:0x292929
+};
+
+const materials={};
+for(const [name,color] of Object.entries(colors)){
+ materials[name]=new THREE.MeshLambertMaterial({color});
+}
+
+const cube=new THREE.BoxGeometry(1,1,1);
+const blocks=new Map();
+const meshes=[];
+const blockKey=(x,y,z)=>`${x},${y},${z}`;
+
+function addBlock(x,y,z,type){
+ x=Math.round(x);y=Math.round(y);z=Math.round(z);
+ const k=blockKey(x,y,z);
+ if(blocks.has(k))return false;
+
+ const mesh=new THREE.Mesh(cube,materials[type]||materials.stone);
+ mesh.position.set(x,y,z);
+ mesh.castShadow=true;
+ mesh.receiveShadow=true;
+ mesh.userData={x,y,z,type};
+
+ scene.add(mesh);
+ blocks.set(k,mesh);
+ meshes.push(mesh);
+ return true;
+}
+
+function removeBlock(mesh){
+ const {x,y,z}=mesh.userData;
+ scene.remove(mesh);
+ blocks.delete(blockKey(x,y,z));
+ const i=meshes.indexOf(mesh);
+ if(i!==-1)meshes.splice(i,1);
+}
+
+// ГЕНЕРАЦИЯ МИРА
+function generateWorld(){
+ for(let x=-18;x<=18;x++){
+  for(let z=-18;z<=18;z++){
+   addBlock(x,-2,z,'bedrock');
+   addBlock(x,-1,z,'stone');
+   addBlock(x,0,z,Math.random()<.06?'sand':'grass');
+  }
+ }
+
+ // ДЕРЕВЬЯ
+ for(let i=0;i<24;i++){
+  const x=Math.floor(Math.random()*29)-14;
+  const z=Math.floor(Math.random()*29)-14;
+
+  if(Math.abs(x)<4&&Math.abs(z)<4)continue;
+
+  for(let y=1;y<=4;y++)addBlock(x,y,z,'wood');
+
+  for(let dx=-2;dx<=2;dx++){
+   for(let dz=-2;dz<=2;dz++){
+    for(let dy=2;dy<=5;dy++){
+     if(Math.abs(dx)+Math.abs(dz)+(dy===5?1:0)<=4){
+      addBlock(x+dx,dy,z+dz,'leaves');
+     }
+    }
+   }
+  }
+ }
+
+ // РУДЫ
+ for(let i=0;i<50;i++){
+  const x=Math.floor(Math.random()*33)-16;
+  const z=Math.floor(Math.random()*33)-16;
+  const type=['coal','iron','gold','diamond'][Math.floor(Math.random()*4)];
+  addBlock(x,-1,z,type);
+ }
+}
+
+generateWorld();
+
+// ИНВЕНТАРЬ
+const definitions={
+ grass:{name:'Трава',icon:'🟩',type:'block'},
+ dirt:{name:'Земля',icon:'🟫',type:'block'},
+ stone:{name:'Камень',icon:'🪨',type:'block'},
+ wood:{name:'Бревно',icon:'🪵',type:'block'},
+ leaves:{name:'Листва',icon:'🌿',type:'block'},
+ sand:{name:'Песок',icon:'🟨',type:'block'},
+ planks:{name:'Доски',icon:'🟧',type:'block'},
+ coal:{name:'Уголь',icon:'⚫',type:'item'},
+ iron:{name:'Железо',icon:'⬜',type:'item'},
+ gold:{name:'Золото',icon:'🟡',type:'item'},
+ diamond:{name:'Алмаз',icon:'💎',type:'item'},
+ pickaxe:{name:'Кирка',icon:'⛏️',type:'tool'},
+ axe:{name:'Топор',icon:'🪓',type:'tool'},
+ shovel:{name:'Лопата',icon:'🥄',type:'tool'},
+ torch:{name:'Факел',icon:'🔥',type:'block'}
+};
+
+let inventory=[
+ {id:'grass',count:32},{id:'dirt',count:32},
+ {id:'stone',count:32},{id:'wood',count:16},
+ {id:'planks',count:16},{id:'torch',count:16},
+ {id:'pickaxe',count:1},{id:'axe',count:1},
+ {id:'shovel',count:1}
+];
+
+while(inventory.length<27)inventory.push(null);
+
+let selected=0,selectedInv=-1,invOpen=false;
+
+const hotbar=document.querySelector('#hotbar');
+const grid=document.querySelector('#grid');
+
+function itemIcon(item){
+ return item?definitions[item.id]?.icon||'📦':'';
+}
+
+function renderHotbar(){
+ hotbar.innerHTML='';
+ for(let i=0;i<9;i++){
+  const d=document.createElement('div');
+  d.className='slot'+(i===selected?' active':'');
+  d.textContent=itemIcon(inventory[i]);
+  hotbar.appendChild(d);
+ }
+ document.querySelector('#held').textContent=itemIcon(inventory[selected])||'✊';
+}
+
+function renderInventory(){
+ grid.innerHTML='';
+ for(let i=0;i<27;i++){
+  const item=inventory[i];
+  const d=document.createElement('div');
+  d.className='invslot';
+  d.textContent=itemIcon(item);
+  if(item){
+   const count=document.createElement('small');
+   count.textContent=item.count;
+   d.appendChild(count);
+  }
+
+  d.onclick=()=>{
+   if(selectedInv===-1){
+    selectedInv=i;
+   }else{
+    [inventory[selectedInv],inventory[i]]=[inventory[i],inventory[selectedInv]];
+    selectedInv=-1;
+    renderHotbar();
+   }
+   renderInventory();
+  };
+  if(i===selectedInv)d.style.outline='3px solid white';
+  grid.appendChild(d);
+ }
+}
+
+renderHotbar();
+renderInventory();
+
+function toast(message){
+ const t=document.querySelector('#toast');
+ t.textContent=message;
+ t.style.opacity=1;
+ clearTimeout(toast.timer);
+ toast.timer=setTimeout(()=>t.style.opacity=0,1400);
+}
+
+function toggleInventory(){
+ invOpen=!invOpen;
+ document.querySelector('#inventory').style.display=invOpen?'block':'none';
+ selectedInv=-1;
+ if(invOpen){
+  if(document.pointerLockElement)document.exitPointerLock();
+ }else if(document.querySelector('#menu').style.display==='none'){
+  renderer.domElement.requestPointerLock();
+ }
+}
+
+// ИГРОК
+const player={
+ pos:new THREE.Vector3(0,3,5),
+ vel:new THREE.Vector3(),
+ yaw:0,pitch:0,
+ grounded:false,hp:10
+};
+camera.position.copy(player.pos);
+
+function updateHealth(){
+ document.querySelector('#health').textContent=
+ '♥ '.repeat(player.hp)+'♡ '.repeat(10-player.hp);
+}
+updateHealth();
+
+const pressed={};
+let locked=false;
+
+document.querySelector('#play').onclick=()=>{
+ document.querySelector('#menu').style.display='none';
+ renderer.domElement.requestPointerLock();
+};
+
+document.querySelector('#newworld').onclick=()=>{
+ for(const m of [...meshes])removeBlock(m);
+ generateWorld();
+ player.pos.set(0,3,5);
+ player.vel.set(0,0,0);
+ player.hp=10;
+ updateHealth();
+ toast('Новый мир создан');
+};
+
+renderer.domElement.addEventListener('click',()=>{
+ if(!locked&&!invOpen&&document.querySelector('#menu').style.display==='none'){
+  renderer.domElement.requestPointerLock();
+ }
+});
+
+document.addEventListener('pointerlockchange',()=>{
+ locked=document.pointerLockElement===renderer.domElement;
+});
+
+document.addEventListener('mousemove',e=>{
+ if(!locked||invOpen)return;
+ player.yaw-=e.movementX*.0022;
+ player.pitch-=e.movementY*.0022;
+ player.pitch=Math.max(-1.48,Math.min(1.48,player.pitch));
+});
+
+document.addEventListener('keydown',e=>{
+ pressed[e.code]=true;
+
+ if(e.code==='KeyE')toggleInventory();
+
+ if(e.code.startsWith('Digit')){
+  const n=Number(e.code.slice(5))-1;
+  if(n>=0&&n<9){
+   selected=n;
+   renderHotbar();
+  }
+ }
+});
+
+document.addEventListener('keyup',e=>pressed[e.code]=false);
+
+document.addEventListener('wheel',e=>{
+ if(invOpen)return;
+ selected=(selected+(e.deltaY>0?1:8))%9;
+ renderHotbar();
+});
+
+// ВЗАИМОДЕЙСТВИЕ С БЛОКАМИ
+const ray=new THREE.Raycaster();
+ray.far=6;
+
+function getTarget(){
+ camera.updateMatrixWorld();
+ ray.setFromCamera(new THREE.Vector2(0,0),camera);
+ return ray.intersectObjects(meshes,false)[0]||null;
+}
+
+function breakBlock(){
+ const hit=getTarget();
+ if(!hit)return;
+
+ const type=hit.object.userData.type;
+ if(type==='bedrock')return;
+
+ removeBlock(hit.object);
+
+ const existing=inventory.findIndex(v=>v&&v.id===type);
+ if(existing!==-1){
+  inventory[existing].count++;
+ }else{
+  const empty=inventory.findIndex(v=>!v);
+  if(empty!==-1)inventory[empty]={id:type,count:1};
+ }
+
+ renderHotbar();
+ renderInventory();
+}
+
+function placeBlock(){
+ const hit=getTarget();
+ if(!hit)return;
+
+ const normal=hit.face.normal.clone();
+ const p=hit.object.position.clone().add(normal);
+ const x=Math.round(p.x),y=Math.round(p.y),z=Math.round(p.z);
+
+ if(y< -1||y>30)return;
+
+ const dx=x-player.pos.x;
+ const dz=z-player.pos.z;
+ if(Math.abs(dx)<.8&&Math.abs(dz)<.8&&Math.abs(y-player.pos.y)<1.8)return;
+
+ const item=inventory[selected];
+ if(!item||definitions[item.id]?.type!=='block'){
+  toast('Выбери блок');
+  return;
+ }
+
+ if(addBlock(x,y,z,item.id)){
+  item.count--;
+  if(item.count<=0)inventory[selected]=null;
+  renderHotbar();
+  renderInventory();
+ }
+}
+
+document.addEventListener('mousedown',e=>{
+ if(!locked||invOpen)return;
+ if(e.button===0)breakBlock();
+ if(e.button===2)placeBlock();
+});
+
+document.addEventListener('contextmenu',e=>e.preventDefault());
+
+// ФИЗИКА
+function isSolid(x,y,z){
+ return blocks.has(blockKey(Math.round(x),Math.round(y),Math.round(z)));
+}
+
+function update(dt){
+ const forward=new THREE.Vector3(
+  -Math.sin(player.yaw),0,-Math.cos(player.yaw)
+ );
+ const right=new THREE.Vector3(
+  Math.cos(player.yaw),0,-Math.sin(player.yaw)
+ );
+
+ const movement=new THREE.Vector3();
+ if(pressed.KeyW)movement.add(forward);
+ if(pressed.KeyS)movement.sub(forward);
+ if(pressed.KeyD)movement.add(right);
+ if(pressed.KeyA)movement.sub(right);
+ if(movement.lengthSq())movement.normalize();
+
+ const speed=pressed.ShiftLeft?7:4.5;
+ const oldX=player.pos.x,oldZ=player.pos.z;
+
+ player.pos.x+=movement.x*speed*dt;
+ if(isSolid(player.pos.x,player.pos.y-1,player.pos.z))player.pos.x=oldX;
+
+ player.pos.z+=movement.z*speed*dt;
+ if(isSolid(player.pos.x,player.pos.y-1,player.pos.z))player.pos.z=oldZ;
+
+ if(pressed.Space&&player.grounded){
+  player.vel.y=7;
+  player.grounded=false;
+ }
+
+ player.vel.y-=18*dt;
+ const nextY=player.pos.y+player.vel.y*dt;
+
+ const groundY=Math.floor(nextY-1.6);
+ if(player.vel.y<=0&&isSolid(player.pos.x,groundY,player.pos.z)){
+  player.pos.y=groundY+2.61;
+  player.vel.y=0;
+  player.grounded=true;
+ }else{
+  player.pos.y=nextY;
+  player.grounded=false;
+ }
+
+ if(player.pos.y< -10){
+  player.hp=Math.max(0,player.hp-2);
+  if(player.hp===0)player.hp=10;
+  updateHealth();
+  player.pos.set(0,4,5);
+  player.vel.set(0,0,0);
+  toast('Урон от падения');
+ }
+
+ camera.position.copy(player.pos);
+ camera.rotation.order='YXZ';
+ camera.rotation.y=player.yaw;
+ camera.rotation.x=player.pitch;
+}
+
+// ЦИКЛ
+let last=performance.now();
+
+function animate(now){
+ requestAnimationFrame(animate);
+ const dt=Math.min((now-last)/1000,.04);
+ last=now;
+
+ if(locked&&!invOpen)update(dt);
+ renderer.render(scene,camera);
+}
+requestAnimationFrame(animate);
+
+addEventListener('resize',()=>{
+ camera.aspect=innerWidth/innerHeight;
+ camera.updateProjectionMatrix();
+ renderer.setSize(innerWidth,innerHeight);
+});
+</script>
+</body>
+</html>
